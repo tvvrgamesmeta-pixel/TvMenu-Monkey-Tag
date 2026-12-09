@@ -1,0 +1,103 @@
+name: Build APK with TvMenu auto-start attempt
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Install Android tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jdk wget curl unzip zip
+          mkdir -p "$HOME/android-tools"
+          wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O "$HOME/android-tools/apktool"
+          wget -q https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.10.0.jar -O "$HOME/android-tools/apktool.jar"
+          chmod +x "$HOME/android-tools/apktool"
+          echo "$HOME/android-tools" >> "$GITHUB_PATH"
+
+      - name: Download supplied unofficial APK
+        run: |
+          mkdir -p work
+          curl -fL --retry 3 \
+            'https://github.com/tvvrgamesmeta-pixel/TvMenu-Monkey-Tag/releases/download/hahahah/Roblox.2.749.1427.com.roblox.client.apk' \
+            -o work/input.apk
+          sha256sum work/input.apk | tee work/input.sha256
+
+      - name: Decode APK and install auto-start candidates
+        shell: bash
+        run: |
+          apktool d -f work/input.apk -o work/decoded
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path('work/decoded/assets')
+          payload = Path('TvMenu.lua').read_bytes()
+
+          candidates = [
+              'autoexec/TvMenu.lua',
+              'AutoExec/TvMenu.lua',
+              'AutoExecute/TvMenu.lua',
+              'autorun/TvMenu.lua',
+              'scripts/autoexec/TvMenu.lua',
+              'TvMenu/TvMenu.lua',
+          ]
+
+          for rel in candidates:
+              target = root / rel
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(payload)
+              print(f'Installed candidate: assets/{rel}')
+
+          note = root / 'TvMenu-AUTOEXEC-ATTEMPT.txt'
+          note.write_text(
+              'TvMenu.lua was copied to several common candidate asset paths.\n'
+              'The client must already scan one of these paths for auto-execution.\n'
+              'No universal Roblox APK auto-execute path exists.\n',
+              encoding='utf-8'
+          )
+          PY
+
+      - name: Rebuild APK
+        run: apktool b work/decoded -o work/unsigned.apk
+
+      - name: Align, sign, and verify APK
+        shell: bash
+        run: |
+          SDK_ROOT="$ANDROID_HOME"
+          BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+
+          "$BUILD_TOOLS/zipalign" -f 4 work/unsigned.apk work/aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore work/debug-signing.jks \
+            -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname 'CN=Android Debug,O=Android,C=US'
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks work/debug-signing.jks \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out work/TvMenu-auto-start-attempt.apk \
+            work/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose work/TvMenu-auto-start-attempt.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TvMenu-auto-start-attempt-apk
+          path: work/TvMenu-auto-start-attempt.apk
+          if-no-files-found: error
